@@ -93,3 +93,7 @@ runpy.run_path(script, run_name="__main__")
 
 The geodatabase is not in this repository. It must be a local, authorized
 dataset with the feature classes and rasters listed above.
+
+When run from the QGIS Python Console, the script also adds the two final
+suitability rasters to the active project. When run outside QGIS, it writes
+the rasters to the output folder without changing a project.

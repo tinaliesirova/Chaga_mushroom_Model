@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -420,6 +421,54 @@ def compare_to_arcgis(
     return record
 
 
+def add_final_rasters_to_qgis_project(output_dir: Path) -> bool:
+    qgis_core = sys.modules.get("qgis.core")
+    if qgis_core is None or qgis_core.QgsApplication.instance() is None:
+        print("No active QGIS project detected; final rasters remain in the output folder.")
+        return False
+
+    project = qgis_core.QgsProject.instance()
+    final_names = (
+        "Ecological_chaga_growth_suitability",
+        "Eco_and_Roads_Suitability",
+    )
+    expected_sources = {
+        str((output_dir / f"{name}.tif").resolve()).casefold()
+        for name in final_names
+    }
+    for existing_layer in list(project.mapLayers().values()):
+        source = existing_layer.source().split("|", 1)[0]
+        if str(Path(source).resolve()).casefold() in expected_sources:
+            project.removeMapLayer(existing_layer.id())
+
+    for name in final_names:
+        path = output_dir / f"{name}.tif"
+        layer = qgis_core.QgsRasterLayer(str(path), name)
+        if not layer.isValid():
+            raise RuntimeError(f"QGIS could not load final output raster: {path}")
+        project.addMapLayer(layer)
+        print(f"QGIS_LAYER_ADDED {name}")
+    return True
+
+
+def remove_existing_qgis_output_layers(output_dir: Path) -> None:
+    qgis_core = sys.modules.get("qgis.core")
+    if qgis_core is None or qgis_core.QgsApplication.instance() is None:
+        return
+    expected_sources = {
+        str((output_dir / f"{name}.tif").resolve()).casefold()
+        for name in (
+            "Ecological_chaga_growth_suitability",
+            "Eco_and_Roads_Suitability",
+        )
+    }
+    project = qgis_core.QgsProject.instance()
+    for existing_layer in list(project.mapLayers().values()):
+        source = existing_layer.source().split("|", 1)[0]
+        if str(Path(source).resolve()).casefold() in expected_sources:
+            project.removeMapLayer(existing_layer.id())
+
+
 def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> None:
     if not gdb.is_dir():
         raise FileNotFoundError(f"File geodatabase not found: {gdb}")
@@ -721,6 +770,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
         "Ecological_chaga_growth_suitability": ecological,
         "Eco_and_Roads_Suitability": eco_and_roads,
     }
+    remove_existing_qgis_output_layers(output_dir)
     for name, values in outputs.items():
         save_step(output_dir, name, values, grid)
 
@@ -759,6 +809,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
         writer = csv.DictWriter(report_file, fieldnames=list(comparisons[0]))
         writer.writeheader()
         writer.writerows(comparisons)
+    add_final_rasters_to_qgis_project(output_dir)
     print(f"OUTPUT_DIR {output_dir}")
     print("Final GeoTIFFs and difference rasters can be opened in ArcGIS Pro or QGIS.")
     vector_db = None
