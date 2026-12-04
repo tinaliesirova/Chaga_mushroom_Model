@@ -1,0 +1,11 @@
+# Never commit source datasets or local raster exports.
+**/*.gdb/
+*.tif
+*.tiff
+*.aprx
+
+# Local build and Python files.
+.build/
+__pycache__/
+*.py[cod]
+*.lock
