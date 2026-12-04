@@ -72,3 +72,24 @@ python scripts/chaga_model_gdal.py --gdb "C:\path\to\your\Chaga_Mushroom.gdb" --
 
 The generated GeoTIFFs are local run outputs and are intentionally excluded
 from this repository.
+
+#### Run from the QGIS Python Console
+
+Do not paste the entire script into the console. It reads the geodatabase and
+output paths from command-line arguments. In the console, replace the three
+paths below with your local repository, geodatabase, and output folder, then
+run:
+
+```python
+import runpy
+import sys
+
+script = r"C:\path\to\repository\scripts\chaga_model_gdal.py"
+gdb = r"C:\path\to\your\Chaga_Mushroom.gdb"
+output = r"C:\path\to\local_outputs"
+sys.argv = [script, "--gdb", gdb, "--output-dir", output]
+runpy.run_path(script, run_name="__main__")
+```
+
+The geodatabase is not in this repository. It must be a local, authorized
+dataset with the feature classes and rasters listed above.
