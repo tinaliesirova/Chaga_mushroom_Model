@@ -12,16 +12,21 @@ import numpy as np
 from osgeo import gdal, ogr, osr
 
 
+# Make GDAL/OGR failures raise Python exceptions instead of returning silent error codes.
 gdal.UseExceptions()
 ogr.UseExceptions()
 
+# Resolve input and output folders from the script's location so it can be run
+# from a different working directory.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 GEODATABASE = PROJECT_ROOT / "Chaga_Mushroom" / "Chaga_Mushroom.gdb"
 DEFAULT_OUTPUT = PROJECT_ROOT / "outputs_gdal"
 
 # ModelBuilder's fixed clipping rectangle, in SWEREF99 TM (EPSG:3006).
 CLIP_EXTENT = (410067.579000001, 6581149.4538, 420337.061200001, 6587947.429)
+# A floating-point NoData marker used when passing arrays through GDAL.
 OUTPUT_NODATA = -9999.0
+# Soil-map labels treated as mineral soil in the suitability classification.
 MINERAL_SOILS = {
     "Glacial lera",
     "Postglacial finsand",
@@ -45,7 +50,11 @@ def require_layer(dataset: gdal.Dataset, name: str) -> ogr.Layer:
 
 
 def clean_geometry(geometry: ogr.Geometry | None) -> ogr.Geometry | None:
-    """Remove empty geometry and repair invalid polygons before spatial operations."""
+    """Return a usable copy of a geometry, or None when it is missing or empty.
+
+    Cloning prevents repairs from changing the feature stored in the source layer.
+    MakeValid repairs self-intersections and other topology problems before overlay.
+    """
     if geometry is None or geometry.IsEmpty():
         return None
     result = geometry.Clone()
@@ -55,7 +64,11 @@ def clean_geometry(geometry: ogr.Geometry | None) -> ogr.Geometry | None:
 
 
 def union_geometries(geometries: list[ogr.Geometry]) -> ogr.Geometry:
-    """Clean and merge a list of polygons into one continuous geometry."""
+    """Merge valid, non-empty input geometries into one geometry.
+
+    The function starts with the first usable polygon and unions each remaining
+    polygon into it, failing clearly if there is nothing to merge.
+    """
     nonempty = [clean_geometry(geometry) for geometry in geometries]
     nonempty = [geometry for geometry in nonempty if geometry is not None]
     if not nonempty:
@@ -74,7 +87,12 @@ def geometries_in_intersection(
     mask: ogr.Geometry,
     attribute: str | None = None,
 ) -> list[tuple[ogr.Geometry, str | None]]:
-    """Find features intersecting a mask and retain the clipped geometry and attribute."""
+    """Clip matching layer features to a mask and optionally read one attribute.
+
+    A spatial filter narrows the search; the exact intersection then clips each
+    candidate. The finally block always clears the filter so later layer reads
+    are not accidentally restricted to this mask.
+    """
     results: list[tuple[ogr.Geometry, str | None]] = []
     layer.SetSpatialFilter(mask)
     try:
@@ -101,17 +119,24 @@ def memory_layer(
     geometries: list[ogr.Geometry],
     values: list[int] | None = None,
 ) -> tuple[ogr.DataSource, ogr.Layer]:
+    """Build a temporary OGR layer for geometries that GDAL will rasterize.
+
+    When values are supplied, each feature receives an integer soil_class field;
+    otherwise the caller uses the geometry only as a binary mask.
+    """
     driver = ogr.GetDriverByName("Memory")
     if driver is None:
         raise RuntimeError("GDAL's OGR Memory vector driver is unavailable.")
     datasource = driver.CreateDataSource(name)
     layer = datasource.CreateLayer(name, spatial_reference, ogr.wkbUnknown)
     if values is not None:
+        # Store per-polygon classes as an attribute so rasterization can burn them.
         field = ogr.FieldDefn("soil_class", ogr.OFTInteger)
         if layer.CreateField(field) != 0:
             raise RuntimeError("Could not create the in-memory soil class field.")
 
     for index, geometry in enumerate(geometries):
+        # OGR rasterizes features from layers, so wrap each geometry as a feature.
         feature = ogr.Feature(layer.GetLayerDefn())
         feature.SetGeometry(geometry)
         if values is not None:
@@ -132,15 +157,19 @@ def rasterize_geometries(
     geometries: list[ogr.Geometry],
     values: list[int] | None = None,
 ) -> np.ndarray:
-    """Convert vector polygons to a binary or attribute-valued raster on the model grid."""
+    """Burn vector geometries into a NumPy raster on the requested grid.
+
+    Pixels outside features remain zero. For a mask, pixels touched by polygons
+    become 1; when values are provided, each pixel gets its feature's class.
+    """
     datasource, layer = memory_layer(name, spatial_reference, geometries, values)
     raster = gdal.GetDriverByName("MEM").Create(
         "", width, height, 1, gdal.GDT_Byte
     )
     raster.SetGeoTransform(geotransform)
     raster.SetProjection(projection)
+    # Zero represents background; polygons are burned over it below.
     raster.GetRasterBand(1).Fill(0)
-    options = ["ATTRIBUTE=soil_class"] if values is not None else []
     if values is None:
         error = gdal.RasterizeLayer(raster, [1], layer, burn_values=[1])
     else:
@@ -157,6 +186,7 @@ def rasterize_geometries(
 
 
 def open_raster(gdb: Path, name: str) -> gdal.Dataset:
+    """Open a named raster stored inside the File Geodatabase."""
     dataset = gdal.Open(f"OpenFileGDB:{gdb}:{name}")
     if dataset is None:
         raise RuntimeError(f"Required raster not found in geodatabase: {name}")
@@ -166,6 +196,7 @@ def open_raster(gdb: Path, name: str) -> gdal.Dataset:
 def grid_from_raster(
     gdb: Path, name: str
 ) -> tuple[int, int, tuple[float, ...], str]:
+    """Capture a raster's dimensions and spatial alignment as a reusable grid tuple."""
     dataset = open_raster(gdb, name)
     grid = (
         dataset.RasterXSize,
@@ -182,13 +213,19 @@ def read_on_grid(
     name: str,
     grid: tuple[int, int, tuple[float, ...], str],
 ) -> np.ndarray:
-    """Read a raster and align it to an existing grid, preserving valid data and NoData cells."""
+    """Read a geodatabase raster and resample it to a reference grid.
+
+    Reprojection, extent, and pixel dimensions are taken from the target grid;
+    nearest-neighbour resampling preserves categorical values. NoData and
+    non-finite sentinel values are converted to NumPy NaN for later masking.
+    """
     width, height, geotransform, projection = grid
     left = geotransform[0]
     top = geotransform[3]
     right = left + width * geotransform[1]
     bottom = top + height * geotransform[5]
     source = open_raster(gdb, name)
+    # Keep the warp in memory; the model writes named outputs separately.
     warped = gdal.Warp(
         "",
         source,
@@ -217,7 +254,12 @@ def warp_array_to_grid(
     source_grid: tuple[int, int, tuple[float, ...], str],
     target_grid: tuple[int, int, tuple[float, ...], str],
 ) -> np.ndarray:
-    """Resample an in-memory raster array from one grid to another using nearest-neighbour."""
+    """Move a NumPy raster array between grids while retaining its map coordinates.
+
+    GDAL needs georeferenced raster datasets, so this wraps the source array in a
+    temporary in-memory raster, warps it to the target grid, and restores NoData
+    cells to NaN.
+    """
     source_width, source_height, source_transform, source_projection = source_grid
     target_width, target_height, target_transform, target_projection = target_grid
     source = gdal.GetDriverByName("MEM").Create(
@@ -226,6 +268,7 @@ def warp_array_to_grid(
     source.SetGeoTransform(source_transform)
     source.SetProjection(source_projection)
     source_band = source.GetRasterBand(1)
+    # Translate NaN to a GDAL NoData value so interpolation cannot treat it as data.
     source_band.SetNoDataValue(OUTPUT_NODATA)
     source_band.WriteArray(
         np.where(np.isfinite(values), values, OUTPUT_NODATA).astype(np.float32)
@@ -234,6 +277,7 @@ def warp_array_to_grid(
     top = target_transform[3]
     right = left + target_width * target_transform[1]
     bottom = top + target_height * target_transform[5]
+    # Nearest-neighbour avoids inventing class values between categorical cells.
     warped = gdal.Warp(
         "",
         source,
@@ -263,12 +307,17 @@ def write_raster(
     grid: tuple[int, int, tuple[float, ...], str],
     integer: bool = False,
 ) -> None:
-    """Write a NumPy array as a compressed GeoTIFF with the supplied spatial reference."""
+    """Save an array as a GeoTIFF, including grid, projection, and NoData metadata.
+
+    Integer outputs use Int16 and a dedicated NoData marker; continuous scores
+    use Float32 and lossless LZW compression.
+    """
     width, height, geotransform, projection = grid
     path.parent.mkdir(parents=True, exist_ok=True)
     driver = gdal.GetDriverByName("GTiff")
     datatype = gdal.GDT_Int16 if integer else gdal.GDT_Float32
     nodata = -32768 if integer else OUTPUT_NODATA
+    # Tiling and compression reduce storage; floating-point prediction improves compression.
     options = ["COMPRESS=LZW", "TILED=YES"]
     if not integer:
         options.append("PREDICTOR=3")
@@ -279,6 +328,7 @@ def write_raster(
     output.SetProjection(projection)
     band = output.GetRasterBand(1)
     band.SetNoDataValue(nodata)
+    # GeoTIFF stores numeric NoData values, so replace in-memory NaNs before writing.
     safe_values = np.where(np.isfinite(values), values, nodata)
     band.WriteArray(safe_values.astype(np.int16 if integer else np.float32))
     band.FlushCache()
@@ -293,17 +343,24 @@ def save_step(
     grid: tuple[int, int, tuple[float, ...], str],
     integer: bool = False,
 ) -> None:
+    """Save one named processing step as an output_dir/<name>.tif file."""
     write_raster(output_dir / f"{name}.tif", values, grid, integer)
 
 
 def fuzzy_membership(
     values: np.ndarray, midpoint: float, spread: float, direction: str
 ) -> np.ndarray:
-    """Convert raw factor values to 0-1 fuzzy membership scores."""
+    """Convert a raster factor to fuzzy suitability scores between 0 and 1.
+
+    LARGE increases suitability as values rise; SMALL increases suitability as
+    values fall. The midpoint is the transition point and spread controls how
+    sharply membership changes around it.
+    """
     result = np.full(values.shape, np.nan, dtype=np.float64)
     valid = np.isfinite(values)
     data = values[valid]
     if direction == "LARGE":
+        # Logistic curve rising toward 1; non-positive values have no membership.
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             result[valid] = np.where(
                 data <= 0,
@@ -311,6 +368,7 @@ def fuzzy_membership(
                 1.0 / (1.0 + np.power(data / midpoint, -spread)),
             )
     elif direction == "SMALL":
+        # Reverse logistic curve: low measurements score higher than high ones.
         result[valid] = 1.0 / (1.0 + np.power(data / midpoint, spread))
     else:
         raise ValueError(f"Unsupported fuzzy membership direction: {direction}")
@@ -320,8 +378,13 @@ def fuzzy_membership(
 def fuzzy_overlay(
     inputs: list[np.ndarray], operator: str, gamma: float
 ) -> np.ndarray:
-    """Combine fuzzy factors using AND, OR, product, sum, or gamma operators."""
+    """Combine same-shaped fuzzy rasters while keeping cells valid in every input.
+
+    AND/OR select the minimum/maximum membership; PRODUCT and SUM use fuzzy
+    algebra. GAMMA blends algebraic sum and product according to gamma.
+    """
     valid = np.logical_and.reduce([np.isfinite(array) for array in inputs])
+    # Stack factors on a new leading axis so each cell can be combined together.
     stack = np.stack(inputs)
     result = np.full(inputs[0].shape, np.nan, dtype=np.float64)
     op = operator.upper()
@@ -334,6 +397,7 @@ def fuzzy_overlay(
     elif op == "SUM":
         combined = 1.0 - np.prod(1.0 - stack, axis=0)
     elif op == "GAMMA":
+        # Gamma balances permissive algebraic sum with restrictive product.
         product = np.prod(stack, axis=0)
         algebraic_sum = 1.0 - np.prod(1.0 - stack, axis=0)
         combined = np.power(algebraic_sum, gamma) * np.power(
@@ -346,11 +410,16 @@ def fuzzy_overlay(
 
 
 def equal_area_slice(values: np.ndarray, zones: int = 4) -> np.ndarray:
-    """Divide valid raster values into four equal-area-ranked quartile classes."""
+    """Rank valid cells into equal-count classes, from lowest to highest values.
+
+    Sorting cell values and assigning each rank to a class produces quartiles
+    with approximately the same number of valid raster cells per class.
+    """
     result = np.full(values.shape, np.nan, dtype=np.float64)
     valid_positions = np.flatnonzero(np.isfinite(values))
     if valid_positions.size == 0:
         return result
+    # Stable sorting makes tied values deterministic between repeated runs.
     order = np.argsort(values.flat[valid_positions], kind="stable")
     ranks = np.empty(order.size, dtype=np.int16)
     ranks[order] = np.minimum(order * zones // order.size + 1, zones)
@@ -365,7 +434,11 @@ def compare_to_arcgis(
     actual: np.ndarray,
     grid: tuple[int, int, tuple[float, ...], str],
 ) -> dict[str, float | int | str]:
-    """Compare this implementation with the matching ArcGIS raster and record accuracy metrics."""
+    """Compare a computed raster with its ArcGIS reference on a common grid.
+
+    The report includes valid-cell coverage, NoData disagreement, and error
+    statistics; a difference GeoTIFF is also saved for visual inspection.
+    """
     width, height, geotransform, projection = grid
     reference_ds = open_raster(gdb, output_name)
     if (
@@ -397,6 +470,7 @@ def compare_to_arcgis(
     actual_valid = np.isfinite(actual)
     expected_valid = np.isfinite(expected)
     if common.any():
+        # Calculate errors only where both tools produced a valid cell.
         differences = actual[common] - expected[common]
         mae = float(np.mean(np.abs(differences)))
         rmse = float(np.sqrt(np.mean(np.square(differences))))
@@ -407,6 +481,7 @@ def compare_to_arcgis(
             grid,
         )
     else:
+        # No overlapping data means error statistics cannot be calculated.
         mae = rmse = maximum = float("nan")
 
     record: dict[str, float | int | str] = {
@@ -434,6 +509,11 @@ def compare_to_arcgis(
 
 
 def add_final_rasters_to_qgis_project(output_dir: Path) -> bool:
+    """Add the two final GeoTIFFs to QGIS if this script runs inside QGIS.
+
+    Existing layers pointing at those same files are removed first, preventing
+    duplicate entries when the model is run repeatedly.
+    """
     qgis_core = sys.modules.get("qgis.core")
     if qgis_core is None or qgis_core.QgsApplication.instance() is None:
         print("No active QGIS project detected; final rasters remain in the output folder.")
@@ -453,6 +533,7 @@ def add_final_rasters_to_qgis_project(output_dir: Path) -> bool:
         if str(Path(source).resolve()).casefold() in expected_sources:
             project.removeMapLayer(existing_layer.id())
 
+    # Load both final surfaces, and stop if QGIS reports a bad or missing file.
     for name in final_names:
         path = output_dir / f"{name}.tif"
         layer = qgis_core.QgsRasterLayer(str(path), name)
@@ -464,6 +545,7 @@ def add_final_rasters_to_qgis_project(output_dir: Path) -> bool:
 
 
 def remove_existing_qgis_output_layers(output_dir: Path) -> None:
+    """Remove stale copies of the final output layers before a new model run."""
     qgis_core = sys.modules.get("qgis.core")
     if qgis_core is None or qgis_core.QgsApplication.instance() is None:
         return
@@ -844,6 +926,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
 
 
 def main() -> None:
+    """Read command-line options and start the model with resolved file paths."""
     parser = argparse.ArgumentParser(
         description="Run the Chaga suitability model using GDAL/OGR and NumPy."
     )
@@ -871,6 +954,7 @@ def main() -> None:
         default=0.9,
         help="Gamma value; used only when --overlay GAMMA.",
     )
+    # Parse user options, make paths absolute, and pass them to the model workflow.
     args = parser.parse_args()
     run(args.output_dir.resolve(), args.gdb.resolve(), args.overlay, args.gamma)
 
