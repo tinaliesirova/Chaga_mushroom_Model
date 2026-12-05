@@ -41,6 +41,7 @@ MINERAL_SOILS = {
 }
 
 
+# Find a required vector layer by name so later steps use the intended input data.
 def require_layer(dataset: gdal.Dataset, name: str) -> ogr.Layer:
     """Return a named vector layer from the geodatabase or stop with a clear error."""
     layer = dataset.GetLayerByName(name)
@@ -49,6 +50,7 @@ def require_layer(dataset: gdal.Dataset, name: str) -> ogr.Layer:
     return layer
 
 
+# Make a safe, valid copy of a geometry before using it in spatial calculations.
 def clean_geometry(geometry: ogr.Geometry | None) -> ogr.Geometry | None:
     """Return a usable copy of a geometry, or None when it is missing or empty.
 
@@ -63,6 +65,7 @@ def clean_geometry(geometry: ogr.Geometry | None) -> ogr.Geometry | None:
     return result
 
 
+# Combine several polygons into one geometry representing their shared area.
 def union_geometries(geometries: list[ogr.Geometry]) -> ogr.Geometry:
     """Merge valid, non-empty input geometries into one geometry.
 
@@ -82,6 +85,7 @@ def union_geometries(geometries: list[ogr.Geometry]) -> ogr.Geometry:
     return result
 
 
+# Clip features to a study-area boundary and optionally keep a chosen attribute.
 def geometries_in_intersection(
     layer: ogr.Layer,
     mask: ogr.Geometry,
@@ -113,6 +117,7 @@ def geometries_in_intersection(
     return results
 
 
+# Put temporary geometries into an OGR layer so GDAL can process them.
 def memory_layer(
     name: str,
     spatial_reference: osr.SpatialReference,
@@ -147,6 +152,7 @@ def memory_layer(
     return datasource, layer
 
 
+# Turn vector shapes into raster cells on a specified size, extent, and projection.
 def rasterize_geometries(
     name: str,
     width: int,
@@ -185,6 +191,7 @@ def rasterize_geometries(
     return result
 
 
+# Retrieve one named raster from the input file geodatabase.
 def open_raster(gdb: Path, name: str) -> gdal.Dataset:
     """Open a named raster stored inside the File Geodatabase."""
     dataset = gdal.Open(f"OpenFileGDB:{gdb}:{name}")
@@ -193,6 +200,7 @@ def open_raster(gdb: Path, name: str) -> gdal.Dataset:
     return dataset
 
 
+# Read a raster's dimensions and map alignment for reuse by other layers.
 def grid_from_raster(
     gdb: Path, name: str
 ) -> tuple[int, int, tuple[float, ...], str]:
@@ -208,6 +216,7 @@ def grid_from_raster(
     return grid
 
 
+# Load a geodatabase raster and align its cells with the model's target grid.
 def read_on_grid(
     gdb: Path,
     name: str,
@@ -249,6 +258,7 @@ def read_on_grid(
     return result
 
 
+# Resample an in-memory array so its cells line up with a different raster grid.
 def warp_array_to_grid(
     values: np.ndarray,
     source_grid: tuple[int, int, tuple[float, ...], str],
@@ -301,6 +311,7 @@ def warp_array_to_grid(
     return result
 
 
+# Save raster values and their map information as a GeoTIFF file.
 def write_raster(
     path: Path,
     values: np.ndarray,
@@ -336,6 +347,7 @@ def write_raster(
     output = None
 
 
+# Give an intermediate or final model result a name and save it to disk.
 def save_step(
     output_dir: Path,
     name: str,
@@ -347,6 +359,7 @@ def save_step(
     write_raster(output_dir / f"{name}.tif", values, grid, integer)
 
 
+# Score how suitable each cell is for one factor, from 0 (low) to 1 (high).
 def fuzzy_membership(
     values: np.ndarray, midpoint: float, spread: float, direction: str
 ) -> np.ndarray:
@@ -375,6 +388,7 @@ def fuzzy_membership(
     return result
 
 
+# Combine several factor scores into one score using the selected fuzzy rule.
 def fuzzy_overlay(
     inputs: list[np.ndarray], operator: str, gamma: float
 ) -> np.ndarray:
@@ -409,6 +423,7 @@ def fuzzy_overlay(
     return result
 
 
+# Rank cells into equal-sized suitability groups such as quartiles.
 def equal_area_slice(values: np.ndarray, zones: int = 4) -> np.ndarray:
     """Rank valid cells into equal-count classes, from lowest to highest values.
 
@@ -427,6 +442,7 @@ def equal_area_slice(values: np.ndarray, zones: int = 4) -> np.ndarray:
     return result
 
 
+# Measure how closely a GDAL result matches the corresponding ArcGIS raster.
 def compare_to_arcgis(
     output_dir: Path,
     gdb: Path,
@@ -508,6 +524,7 @@ def compare_to_arcgis(
     return record
 
 
+# Load final suitability maps into QGIS when the script is running there.
 def add_final_rasters_to_qgis_project(output_dir: Path) -> bool:
     """Add the two final GeoTIFFs to QGIS if this script runs inside QGIS.
 
@@ -544,6 +561,7 @@ def add_final_rasters_to_qgis_project(output_dir: Path) -> bool:
     return True
 
 
+# Remove old copies of the final maps so reruns do not add duplicate QGIS layers.
 def remove_existing_qgis_output_layers(output_dir: Path) -> None:
     """Remove stale copies of the final output layers before a new model run."""
     qgis_core = sys.modules.get("qgis.core")
@@ -563,6 +581,7 @@ def remove_existing_qgis_output_layers(output_dir: Path) -> None:
             project.removeMapLayer(existing_layer.id())
 
 
+# Run the full workflow: prepare the study area, score factors, and write results.
 def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> None:
     # 1. Open the input geodatabase and build the fixed birch-derived model grid.
     if not gdb.is_dir():
@@ -650,6 +669,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
         raise RuntimeError("The final study area contains no target-grid cells.")
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    # Read a model input and exclude cells outside the final forest study area.
     def clipped_raster(name: str) -> np.ndarray:
         data = read_on_grid(gdb, name, grid)
         data[~mask] = np.nan
@@ -925,6 +945,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
     birch_source = None
 
 
+# Set up command-line options and launch the model with the selected settings.
 def main() -> None:
     """Read command-line options and start the model with resolved file paths."""
     parser = argparse.ArgumentParser(
