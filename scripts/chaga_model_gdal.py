@@ -1,4 +1,11 @@
-"""Recreate the Chaga suitability model with GDAL/OGR and NumPy, without ArcPy."""
+"""Recreate the Chaga suitability model with GDAL/OGR and NumPy, without ArcPy.
+
+The model workflow is presented in five phases: define the study area, prepare
+the input rasters, calculate fuzzy memberships where applicable, combine the
+criteria, and save the outputs. Raster-distribution plots informed the initial
+fuzzy parameter choices; the selected values are fixed in the script rather
+than being calculated from the plots during a run.
+"""
 
 from __future__ import annotations
 
@@ -583,7 +590,8 @@ def remove_existing_qgis_output_layers(output_dir: Path) -> None:
 
 # Run the full workflow: prepare the study area, score factors, and write results.
 def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> None:
-    # 1. Open the input geodatabase and build the fixed birch-derived model grid.
+    # 1. Define the study area and shared output grid.
+    # The birch raster supplies the 25 m grid used by the final maps.
     if not gdb.is_dir():
         raise FileNotFoundError(f"File geodatabase not found: {gdb}")
     vector_db = gdal.OpenEx(str(gdb), gdal.OF_VECTOR)
@@ -618,7 +626,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
         f"origin=({x_origin:.12f}, {y_origin:.12f})"
     )
 
-    # 2. Select Karlstad from the urban polygons and combine it into one city area.
+    # Select Karlstad, keep forest inside the city, and exclude harvested areas.
     urban_layer = require_layer(vector_db, "Urban_areas_EF")
     city_geometries = []
     urban_layer.ResetReading()
@@ -631,7 +639,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
         raise RuntimeError("No urban-area feature named Karlstad was found.")
     city = union_geometries(city_geometries)
 
-    # 3. Find forest areas inside Karlstad, then remove all harvested-area polygons.
+    # Find forest inside the selected city boundary, then remove harvested areas.
     forest_pieces = geometries_in_intersection(
         require_layer(vector_db, "Forest_boundaries_EF"), city
     )
@@ -655,7 +663,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
         f"area={final_forest.GetArea():.2f} square metres"
     )
 
-    # 4. Rasterize the final forest area as a mask so all model factors share this extent.
+    # Rasterize the boundary so every input and output uses the same study area.
     mask = rasterize_geometries(
         "study_area_mask",
         width,
@@ -669,19 +677,22 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
         raise RuntimeError("The final study area contains no target-grid cells.")
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Read a model input and exclude cells outside the final forest study area.
+    # 2. Prepare the selected input rasters.
+    # Host factors: birch, age, stem diameter, and basal area.
+    # Environmental factors: soil moisture, soil type, and peat; roads supply
+    # the distance factor. Inputs are clipped and aligned to the model area.
+    # Read an input raster and exclude cells outside the final forest area.
     def clipped_raster(name: str) -> np.ndarray:
         data = read_on_grid(gdb, name, grid)
         data[~mask] = np.nan
         return data
 
-    # 5. Read the three host-factor rasters and apply the common forest-area mask.
+    # Read the host-tree rasters on the common reference grid.
     birch = clipped_raster("birch")
     age = clipped_raster("age")
     stem = clipped_raster("DGV_leaf_stem_diameter")
 
-    # 6. Match the basal-area clip grid, then snap basal area to the final birch grid.
-    # This preserves the grid alignments used by the original ModelBuilder workflow.
+    # Clip basal area on its source grid, then align it to the model grid.
     clip_12_5_grid = grid_from_raster(gdb, "Stem_diameter_SA")
     clip_12_5_mask = rasterize_geometries(
         "study_area_mask_12_5m",
@@ -697,8 +708,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
     basal = warp_array_to_grid(basal_clip, clip_12_5_grid, grid)
     basal[~mask] = np.nan
 
-    # 7. Reclassify soil moisture at native 2 m resolution before snapping to the
-    # raster-calculator grid and then to the final model grid.
+    # Reclassify soil moisture to suitability values and align to the model grid.
     clip_2m_grid = grid_from_raster(gdb, "Soil_moisture_SA")
     clip_2m_mask = rasterize_geometries(
         "study_area_mask_2m",
@@ -742,7 +752,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
     moisture = warp_array_to_grid(moisture_calculation, calculation_grid, grid)
     moisture[~mask] = np.nan
 
-    # 8. Clip peat data, reclassify peat categories, and convert them to suitability values.
+    # Convert peat categories to a binary suitability criterion.
     peat_clip_grid = grid_from_raster(gdb, "PeatMap_SA")
     peat_clip_mask = rasterize_geometries(
         "peat_study_area_mask_2m",
@@ -803,7 +813,27 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
         integer=True,
     )
 
-    # 9. Rasterize roads, calculate Euclidean distance, and remove distance outside the mask.
+    # Convert the soil-type polygons to a binary suitability raster.
+    soil_pieces = geometries_in_intersection(
+        require_layer(vector_db, "Soil_types"), final_forest, "jg2_tx"
+    )
+    soil_geometries = [geometry for geometry, _ in soil_pieces]
+    soil_classes = [
+        1 if value in MINERAL_SOILS else 0 for _, value in soil_pieces
+    ]
+    mineral_soil = rasterize_geometries(
+        "mineral_soil",
+        width,
+        height,
+        geotransform,
+        projection,
+        spatial_reference,
+        soil_geometries,
+        soil_classes,
+    ).astype(np.float64)
+    mineral_soil[~mask] = np.nan
+
+    # Calculate road distance and mask it back to the forest study area.
     roads = geometries_in_intersection(require_layer(vector_db, "Roads"), final_forest)
     if not roads:
         raise RuntimeError("No road features intersect the forest study area.")
@@ -839,40 +869,26 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
     distance = road_distance_band.ReadAsArray().astype(np.float64)
     distance[(~mask) | (road_mask > 0) | (~np.isfinite(distance))] = np.nan
 
-    # 10. Transform birch, road, age, and stem factors into fuzzy 0-1 memberships.
+    # 3. Calculate fuzzy memberships for continuous factors.
+    # Distribution plots informed these fixed midpoint and spread values.
+    # LARGE favors higher values; SMALL favors lower values. The arguments
+    # are midpoint, spread, then direction. Moisture and peat already have
+    # suitability values from the input-preparation phase.
     birch_fuzzy = fuzzy_membership(birch, 24, 5, "LARGE")
     road_fuzzy = fuzzy_membership(distance, 130, 5, "LARGE")
+
+    # Ignore age and stem values where birch is absent or the source is zero.
     age_valid = np.isfinite(age) & np.isfinite(birch) & (birch > 0) & (age != 0)
     age_for_membership = np.where(age_valid, age, np.nan)
     age_fuzzy = fuzzy_membership(age_for_membership, 39, 5, "SMALL")
     stem_valid = np.isfinite(stem) & np.isfinite(birch) & (birch > 0) & (stem != 0)
     stem_for_membership = np.where(stem_valid, stem, np.nan)
     stem_fuzzy = fuzzy_membership(stem_for_membership, 18, 5, "SMALL")
-    host = fuzzy_overlay([birch_fuzzy, age_fuzzy, stem_fuzzy], "AND", 0.0)
-
-    # 11. Classify soil polygons as mineral or non-mineral soil and combine soil suitability.
-    soil_pieces = geometries_in_intersection(
-        require_layer(vector_db, "Soil_types"), final_forest, "jg2_tx"
-    )
-    soil_geometries = [geometry for geometry, _ in soil_pieces]
-    soil_classes = [
-        1 if value in MINERAL_SOILS else 0 for _, value in soil_pieces
-    ]
-    mineral_soil = rasterize_geometries(
-        "mineral_soil",
-        width,
-        height,
-        geotransform,
-        projection,
-        spatial_reference,
-        soil_geometries,
-        soil_classes,
-    ).astype(np.float64)
-    mineral_soil[~mask] = np.nan
-    soil_suitability = fuzzy_overlay([moisture, mineral_soil], "AND", 0.0)
-
-    # 12. Combine host, soil, basal-area, and peat factors into ecological suitability.
     basal_fuzzy = fuzzy_membership(basal, 137, 5, "LARGE")
+
+    # 4. Combine the prepared criteria with fuzzy overlays.
+    host = fuzzy_overlay([birch_fuzzy, age_fuzzy, stem_fuzzy], "AND", 0.0)
+    soil_suitability = fuzzy_overlay([moisture, mineral_soil], "AND", 0.0)
     ecological = fuzzy_overlay(
         [host, soil_suitability, basal_fuzzy, peat_classifier],
         overlay_operator,
@@ -880,7 +896,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
     )
     eco_and_roads = fuzzy_overlay([road_fuzzy, ecological], "AND", 0.0)
 
-    # 13. Organize intermediate and final rasters for output to GeoTIFF.
+    # 5. Save intermediate and final rasters, then validate the final maps.
     outputs = {
         "Birch_SA": birch,
         "Distance_to_Roads_Clip": distance,
@@ -899,7 +915,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
     for name, values in outputs.items():
         save_step(output_dir, name, values, grid)
 
-    # 14. Create equal-area quartile rasters for birch, age, stem, and basal area.
+    # Save quartile summaries of the four tree-factor rasters.
     for name, values in (
         ("Birch_Quartile", birch),
         ("Age_quartile", age),
@@ -914,7 +930,8 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
             integer=True,
         )
 
-    # 15. Compare final ecological and road-inclusive outputs with ArcGIS reference rasters.
+    # Compare both final maps with the ArcGIS reference rasters and write the
+    # difference maps plus a CSV summary for quality checking.
     comparisons = [
         compare_to_arcgis(
             output_dir,
@@ -937,7 +954,7 @@ def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> Non
         writer.writeheader()
         writer.writerows(comparisons)
 
-    # 16. Add the final rasters to an active QGIS project when one is available.
+    # If run inside QGIS, add the final maps to the open project as well.
     add_final_rasters_to_qgis_project(output_dir)
     print(f"OUTPUT_DIR {output_dir}")
     print("Final GeoTIFFs and difference rasters can be opened in ArcGIS Pro or QGIS.")
