@@ -48,6 +48,16 @@ MINERAL_SOILS = {
     "Älvsediment, sand",
 }
 
+# HOW TO READ THE REST OF THIS FILE
+# The functions below are reusable tools, not a series of model steps that run
+# from top to bottom. They are called later by run() when a particular task is
+# needed:
+# - Geometry helpers select, repair, intersect, and rasterize study-area shapes.
+# - Raster helpers open, align, resample, and save the model's raster inputs.
+# - Fuzzy helpers calculate memberships and combine suitability criteria.
+# - Output helpers compare results and optionally load them into the open QGIS project.
+# For the actual project-specific sequence, skip to SCRIPT MAP below (currently line 602).
+# run() starts that workflow; main() at the end parses options and calls run().
 
 # Find a required vector layer by name so later steps use the intended input data.
 def require_layer(dataset: gdal.Dataset, name: str) -> ogr.Layer:
@@ -589,7 +599,7 @@ def remove_existing_qgis_output_layers(output_dir: Path) -> None:
             project.removeMapLayer(existing_layer.id())
 
 
-# Run the full workflow: prepare the study area, score factors, and write results.
+# SCRIPT MAP — the project-specific workflow starts here.
 def run(output_dir: Path, gdb: Path, overlay_operator: str, gamma: float) -> None:
     # 1. Define the study area and shared output grid.
     # The birch raster supplies the 25 m grid used by the final maps.
