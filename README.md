@@ -23,7 +23,7 @@ and NoData handling are summarized in the figure.
 
 ## Data source
 
-Outputs derived from raster imagery © Lantmäteriet, accessed for educational purposes via the Geodata Extraction Tool (GET) at Umeå University.
+Outputs derived from raster imagery © Lantmäteriet, accessed for educational purposes via the Geodata Extraction Tool (GET) and from Umeå University.
 
 The source datasets are not redistributed here. Users must obtain their own
 authorized copies and follow the applicable access and usage terms.
