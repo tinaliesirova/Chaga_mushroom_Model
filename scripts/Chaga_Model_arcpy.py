@@ -7,7 +7,7 @@ Workflow guide:
 2. Prepare the selected host, environmental, and road inputs.
 3. Apply fuzzy memberships to continuous factors and classify categorical
    criteria as suitability inputs.
-4. Combine the host, soil, ecological, and road criteria with fuzzy overlays.
+4. Combine the host, soil, other ecological, and road criteria with fuzzy overlays.
 
 The ModelBuilder-generated execution order is retained, so input preparation
 and scoring are not separated into strict blocks. Raster-distribution plots
@@ -35,6 +35,8 @@ def ChagaModel(Urban_areas="Urban_areas_EF", Ecological_chaga_growth_suitability
 
     Forest_boundaries_EF = str(GDB / "Forest_boundaries_EF")
 
+    ####### STEP 1  #########
+   
     # 1. Refine the study area to forest within Karlstad, excluding harvested areas.
     # Process: Select Layer By Attribute (SelectLayerByAttribute) (management)
     City_choice, Count = arcpy.management.SelectLayerByAttribute(in_layer_or_view=Urban_areas.__str__().format(**locals(),**globals())if isinstance(Urban_areas, str) else Urban_areas, where_clause="NAME = 'Karlstad'")
@@ -51,6 +53,8 @@ def ChagaModel(Urban_areas="Urban_areas_EF", Ecological_chaga_growth_suitability
     Final_Forest_study_area = str(GDB / "Final_Forest_study_area")
     arcpy.analysis.Erase(in_features=Forest_boundaries_in_city, erase_features=Harvested_areas_in_city, out_feature_class=Final_Forest_study_area)
 
+    ####### STEP 2 - 5 in ModelBuilder #########
+   
     # 2. Prepare inputs and derive factor scores.
     # Inputs: birch, age, stem diameter, basal area, soil moisture, soil type,
     # peat, and roads. ModelBuilder processes and scores them factor-by-factor.
@@ -128,66 +132,16 @@ def ChagaModel(Urban_areas="Urban_areas_EF", Ecological_chaga_growth_suitability
     arcpy.management.Clip(in_raster=Distance_to_Roads, rectangle="410067.579 6581149.4538 420337.0612 6587947.429 PROJCRS[\"SWEREF99_TM\".BASEGEOGCRS[\"GCS_SWEREF99\".DATUM[\"D_SWEREF99\".ELLIPSOID[\"GRS_1980\".6378137.0.298.257222101]].PRIMEM[\"Greenwich\".0.0].CS[ellipsoidal.2].AXIS[\"Latitude (lat)\".north.ORDER[1]].AXIS[\"Longitude (lon)\".east.ORDER[2]].ANGLEUNIT[\"Degree\".0.0174532925199433]].CONVERSION[\"Transverse_Mercator\".METHOD[\"Transverse_Mercator\"].PARAMETER[\"False_Easting\".500000.0].PARAMETER[\"False_Northing\".0.0].PARAMETER[\"Central_Meridian\".15.0].PARAMETER[\"Scale_Factor\".0.9996].PARAMETER[\"Latitude_Of_Origin\".0.0]].CS[Cartesian.2].AXIS[\"Northing (Y)\".north.ORDER[1]].AXIS[\"Easting (X)\".east.ORDER[2]].LENGTHUNIT[\"Meter\".1.0].ID[\"EPSG\".\"3006\"]]", out_raster=Distance_to_Roads_Clip, in_template_dataset=Final_Forest_study_area, nodata_value="0", clipping_geometry="ClippingGeometry")
     Distance_to_Roads_Clip = arcpy.Raster(Distance_to_Roads_Clip)
 
-    # 3. Apply fuzzy memberships where the input is continuous.
-    # Distribution plots informed the initial settings; these fixed values are
-    # applied here. LARGE and SMALL describe the direction of suitability.
-    # Process: Fuzzy Membership (Roads) (FuzzyMembership) (sa)
-    Roads_fuzzy_large = str(GDB / "Roads_fuzzy_large")
-    Fuzzy_Membership_Roads_ = Roads_fuzzy_large
-    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
-        Roads_fuzzy_large = arcpy.sa.FuzzyMembership(Distance_to_Roads_Clip, Road_membership.__str__().format(**locals(),**globals())if isinstance(Road_membership, str) else Road_membership, "NONE")
-        Roads_fuzzy_large.save(Fuzzy_Membership_Roads_)
 
-
-    # Process: Fuzzy Membership (birch) (FuzzyMembership) (sa)
-    Birch_fuzzy_large = str(GDB / "Birch_fuzzy_large")
-    Fuzzy_Membership_birch_ = Birch_fuzzy_large
-    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
-        Birch_fuzzy_large = arcpy.sa.FuzzyMembership(Birch_SA, Birch_membership.__str__().format(**locals(),**globals())if isinstance(Birch_membership, str) else Birch_membership, "NONE")
-        Birch_fuzzy_large.save(Fuzzy_Membership_birch_)
-
-
-    # Exclude age and stem values where birch is absent or the value is zero.
+    # Mask invalid tree values; Exclude age and stem values where birch is absent or the value is zero.
     # Process: Raster Calculator_0_age_removal (RasterCalculator) (sa)
     Age_SA_valid = str(GDB / "Age_SA_valid")
     Raster_Calculator_0_age_removal = Age_SA_valid
     Age_SA_valid = SetNull((Birch_SA <= 0) | (Age_SA == 0), Age_SA)
     Age_SA_valid.save(Raster_Calculator_0_age_removal)
 
-
-    # Process: Fuzzy Membership (Age) (FuzzyMembership) (sa)
-    Age_fuzzy_small = str(GDB / "Age_fuzzy_small")
-    Fuzzy_Membership_Age_ = Age_fuzzy_small
-    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
-        Age_fuzzy_small = arcpy.sa.FuzzyMembership(Age_SA_valid, Age_membership.__str__().format(**locals(),**globals())if isinstance(Age_membership, str) else Age_membership, "NONE")
-        Age_fuzzy_small.save(Fuzzy_Membership_Age_)
-
-
-    # Process: Raster Calculator_0_diameter_removal (RasterCalculator) (sa)
-    Stem_diameter_valid = str(GDB / "Stem_diameter_valid")
-    Raster_Calculator_0_diameter_removal = Stem_diameter_valid
-    Stem_diameter_valid = SetNull((Birch_SA <= 0) | (Stem_diameter_SA == 0), Stem_diameter_SA)
-    Stem_diameter_valid.save(Raster_Calculator_0_diameter_removal)
-
-
-    # Process: Fuzzy Membership (Stem) (FuzzyMembership) (sa)
-    Stem_fuzzy_small = str(GDB / "Stem_fuzzy_small")
-    Fuzzy_Membership_Stem_ = Stem_fuzzy_small
-    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
-        Stem_fuzzy_small = arcpy.sa.FuzzyMembership(Stem_diameter_valid, Stem_membership.__str__().format(**locals(),**globals())if isinstance(Stem_membership, str) else Stem_membership, "NONE")
-        Stem_fuzzy_small.save(Fuzzy_Membership_Stem_)
-
-
-    # Combine the host-tree memberships into one host-suitability score.
-    # Process: Fuzzy overlay (tree variables) (FuzzyOverlay) (sa)
-    Host_suitability = str(GDB / "Host_suitability")
-    Fuzzy_overlay_tree_variables_ = Host_suitability
-    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
-        Host_suitability = arcpy.sa.FuzzyOverlay([Birch_fuzzy_large, Age_fuzzy_small, Stem_fuzzy_small], "AND", 0)
-        Host_suitability.save(Fuzzy_overlay_tree_variables_)
-
-
-    # Prepare the soil criteria: moisture is reclassified to suitability
+   
+   # Reclassify soil criteria: moisture is reclassified to suitability
     # values, while soil type is converted to a binary suitability raster.
     # Process: Clip soil moisture (Clip) (management)
     Soil_moisture_SA = str(GDB / "Soil_moisture_SA")
@@ -245,30 +199,14 @@ def Reclass(arg):
     with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
         arcpy.conversion.PolygonToRaster(in_features=Mineral_soils_indicator, value_field="Soil_class", out_rasterdataset=Mineral_soil_raster)
 
-    # Process: Fuzzy Overlay (soil) (FuzzyOverlay) (sa)
-    Soil_suitability = str(GDB / "Soil_suitability")
-    Fuzzy_Overlay_soil_ = Soil_suitability
-    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
-        Soil_suitability = arcpy.sa.FuzzyOverlay([Moisture_classifier, Mineral_soil_raster], "AND", 0)
-        Soil_suitability.save(Fuzzy_Overlay_soil_)
 
-
-    # Apply the basal-area membership and prepare the peat suitability input.
-    # Process: Fuzzy Membership (Basal area) (FuzzyMembership) (sa)
-    Basal_area_fuzzy_large = str(GDB / "Basal_area_fuzzy_large")
-    Fuzzy_Membership_Basal_area_ = Basal_area_fuzzy_large
-    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
-        Basal_area_fuzzy_large = arcpy.sa.FuzzyMembership(Basal_area_SA, Basal_area_Membership.__str__().format(**locals(),**globals())if isinstance(Basal_area_Membership, str) else Basal_area_Membership, "NONE")
-        Basal_area_fuzzy_large.save(Fuzzy_Membership_Basal_area_)
-
-
-    # Process: Clip PeatMap (Clip) (management)
+   # Process: Clip PeatMap (Clip) (management)
     PeatMap_SA = str(GDB / "PeatMap_SA")
     with arcpy.EnvManager(snapRaster="birch"):
         arcpy.management.Clip(in_raster=PeatMap.__str__().format(**locals(),**globals())if isinstance(PeatMap, str) else PeatMap, rectangle="410067.579000001 6581149.4538 420337.061200001 6587947.429 PROJCRS[\"SWEREF99_TM\".BASEGEOGCRS[\"GCS_SWEREF99\".DATUM[\"D_SWEREF99\".ELLIPSOID[\"GRS_1980\".6378137.0.298.257222101]].PRIMEM[\"Greenwich\".0.0].CS[ellipsoidal.2].AXIS[\"Latitude (lat)\".north.ORDER[1]].AXIS[\"Longitude (lon)\".east.ORDER[2]].ANGLEUNIT[\"Degree\".0.0174532925199433]].CONVERSION[\"Transverse_Mercator\".METHOD[\"Transverse_Mercator\"].PARAMETER[\"False_Easting\".500000.0].PARAMETER[\"False_Northing\".0.0].PARAMETER[\"Central_Meridian\".15.0].PARAMETER[\"Scale_Factor\".0.9996].PARAMETER[\"Latitude_Of_Origin\".0.0]].CS[Cartesian.2].AXIS[\"Northing (Y)\".north.ORDER[1]].AXIS[\"Easting (X)\".east.ORDER[2]].LENGTHUNIT[\"Meter\".1.0].ID[\"EPSG\".\"3006\"]]", out_raster=PeatMap_SA, in_template_dataset=Final_Forest_study_area, clipping_geometry="ClippingGeometry")
         PeatMap_SA = arcpy.Raster(PeatMap_SA)
 
-    # Process: Reclassify peat classes (Reclassify) (sa) into numerial values
+    # Process: Reclassify peat classes (Reclassify) (sa) 
     Reclass_PeatMap = str(GDB / "Reclass_PeatMap")
     Reclassify_peat_classes = Reclass_PeatMap
     with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
@@ -276,7 +214,7 @@ def Reclass(arg):
         Reclass_PeatMap.save(Reclassify_peat_classes)
 
 
-    # Process: Raster Calculator (RasterCalculator) (sa) - peat = 0 and non-peat = 1
+    # Process: Raster Calculator (RasterCalculator) (sa) - peat = 0 and non-peat = 1 (make sure that really all values than 1 are 0)
     Peat_classifier = str(GDB / "Peat_classifier")
     Raster_Calculator = Peat_classifier
     with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
@@ -284,7 +222,80 @@ def Reclass(arg):
         Peat_classifier.save(Raster_Calculator)
 
 
-    # 4. Combine the ecological criteria, then include road suitability.
+    ####### STEP 6 in ModelBuilder #########
+
+    # Create suitability inputs; Apply fuzzy memberships where the input is continuous.
+    # Distribution plots informed the initial settings; these fixed values are
+    # applied here. LARGE and SMALL describe the direction of suitability.
+    # Process: Fuzzy Membership (Roads) (FuzzyMembership) (sa)
+    Roads_fuzzy_large = str(GDB / "Roads_fuzzy_large")
+    Fuzzy_Membership_Roads_ = Roads_fuzzy_large
+    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
+        Roads_fuzzy_large = arcpy.sa.FuzzyMembership(Distance_to_Roads_Clip, Road_membership.__str__().format(**locals(),**globals())if isinstance(Road_membership, str) else Road_membership, "NONE")
+        Roads_fuzzy_large.save(Fuzzy_Membership_Roads_)
+
+
+    # Process: Fuzzy Membership (birch) (FuzzyMembership) (sa)
+    Birch_fuzzy_large = str(GDB / "Birch_fuzzy_large")
+    Fuzzy_Membership_birch_ = Birch_fuzzy_large
+    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
+        Birch_fuzzy_large = arcpy.sa.FuzzyMembership(Birch_SA, Birch_membership.__str__().format(**locals(),**globals())if isinstance(Birch_membership, str) else Birch_membership, "NONE")
+        Birch_fuzzy_large.save(Fuzzy_Membership_birch_)
+
+
+
+    # Process: Fuzzy Membership (Age) (FuzzyMembership) (sa)
+    Age_fuzzy_small = str(GDB / "Age_fuzzy_small")
+    Fuzzy_Membership_Age_ = Age_fuzzy_small
+    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
+        Age_fuzzy_small = arcpy.sa.FuzzyMembership(Age_SA_valid, Age_membership.__str__().format(**locals(),**globals())if isinstance(Age_membership, str) else Age_membership, "NONE")
+        Age_fuzzy_small.save(Fuzzy_Membership_Age_)
+
+
+    # Process: Raster Calculator_0_diameter_removal (RasterCalculator) (sa)
+    Stem_diameter_valid = str(GDB / "Stem_diameter_valid")
+    Raster_Calculator_0_diameter_removal = Stem_diameter_valid
+    Stem_diameter_valid = SetNull((Birch_SA <= 0) | (Stem_diameter_SA == 0), Stem_diameter_SA)
+    Stem_diameter_valid.save(Raster_Calculator_0_diameter_removal)
+
+
+    # Process: Fuzzy Membership (Stem) (FuzzyMembership) (sa)
+    Stem_fuzzy_small = str(GDB / "Stem_fuzzy_small")
+    Fuzzy_Membership_Stem_ = Stem_fuzzy_small
+    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
+        Stem_fuzzy_small = arcpy.sa.FuzzyMembership(Stem_diameter_valid, Stem_membership.__str__().format(**locals(),**globals())if isinstance(Stem_membership, str) else Stem_membership, "NONE")
+        Stem_fuzzy_small.save(Fuzzy_Membership_Stem_)
+
+     
+    # Process: Fuzzy Membership (Basal area) (FuzzyMembership) (sa)
+    Basal_area_fuzzy_large = str(GDB / "Basal_area_fuzzy_large")
+    Fuzzy_Membership_Basal_area_ = Basal_area_fuzzy_large
+    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
+        Basal_area_fuzzy_large = arcpy.sa.FuzzyMembership(Basal_area_SA, Basal_area_Membership.__str__().format(**locals(),**globals())if isinstance(Basal_area_Membership, str) else Basal_area_Membership, "NONE")
+        Basal_area_fuzzy_large.save(Fuzzy_Membership_Basal_area_)
+
+ ####### STEP 7 in ModelBuilder #########
+   
+    # Combine the host-tree memberships (birch, age, stem) into one host-suitability score.
+    # Process: Fuzzy overlay (tree variables) (FuzzyOverlay) (sa)
+    Host_suitability = str(GDB / "Host_suitability")
+    Fuzzy_overlay_tree_variables_ = Host_suitability
+    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
+        Host_suitability = arcpy.sa.FuzzyOverlay([Birch_fuzzy_large, Age_fuzzy_small, Stem_fuzzy_small], "AND", 0)
+        Host_suitability.save(Fuzzy_overlay_tree_variables_)
+
+
+# Combine the soil memberships (moisture, mineral soil) into one soil-suitability score. Peat is hard exclusion factor and added later
+    # Process: Fuzzy Overlay (soil) (FuzzyOverlay) (sa)
+    Soil_suitability = str(GDB / "Soil_suitability")
+    Fuzzy_Overlay_soil_ = Soil_suitability
+    with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
+        Soil_suitability = arcpy.sa.FuzzyOverlay([Moisture_classifier, Mineral_soil_raster], "AND", 0)
+        Soil_suitability.save(Fuzzy_Overlay_soil_)
+
+    #### FINAL OUTPUT RASTER #####
+
+    # Combine the ecological criteria, then include road suitability.
     # The first overlay combines host, soil, basal-area, and peat scores.
     # Process: Fuzzy Overlay (all eco-input) (FuzzyOverlay) (sa)
     Fuzzy_Overlay_all_eco_input_ = Ecological_chaga_growth_suitability
