@@ -33,7 +33,8 @@ DEFAULT_OUTPUT = PROJECT_ROOT / "outputs_gdal"
 CLIP_EXTENT = (410067.579000001, 6581149.4538, 420337.061200001, 6587947.429)
 # A floating-point NoData marker used when passing arrays through GDAL.
 OUTPUT_NODATA = -9999.0
-# Soil-map labels treated as mineral soil in the suitability classification.
+# Project-specific Soil_types.jg2_tx labels treated as mineral soil. Update
+# the field and labels if adapting this classification to another dataset.
 MINERAL_SOILS = {
     "Glacial lera",
     "Postglacial finsand",

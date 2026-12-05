@@ -218,6 +218,8 @@ def ChagaModel(Urban_areas="Urban_areas_EF", Ecological_chaga_growth_suitability
     Soil_types_SA_new = arcpy.management.AddField(in_table=Soil_types_SA, field_name="Soil_class", field_type="SHORT", field_alias="1 = mineral soil; 0 = non-mineral soil", field_is_nullable="NULLABLE", field_is_required="REQUIRED")[0]
 
     # Process: Calculate Field (CalculateField) (management)
+    # The input field jg2_tx and labels below are specific to this soil layer.
+    # Update the expression and labels to match another dataset's schema.
     Mineral_soils_indicator = arcpy.management.CalculateField(in_table=Soil_types_SA_new, field="Soil_class", expression="Reclass(!jg2_tx!)", code_block="""# Reclassify values to another value
 # More calculator examples at esriurl.com/CalculatorExamples
 def Reclass(arg):
