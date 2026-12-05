@@ -4,6 +4,8 @@ This repository shares two implementations of a Chaga suitability model and a
 visual comparison of their final Karlstad results. **No input geodatabase,
 source raster, or ArcGIS Pro project is included.**
 
+The author carried out all data collection, processing and reporting independently.
+
 ## Contents
 
 - `scripts/Chaga_Model_arcpy.py` - ArcGIS Pro implementation; requires ArcPy.
