@@ -30,22 +30,22 @@ authorized copies and follow the applicable access and usage terms.
 
 ## Data to provide for your own run
 
-Both scripts expect a compatible file geodatabase with these feature layers:
+Both scripts expect a compatible file geodatabase with feature layers called:
 
 - `Urban_areas_EF` with a `NAME` field for selecting the study area.
-- `Forest_boundaries_EF`
-- `Harvested_areas_EF`
-- `Roads`
-- `Soil_types` with the `jg2_tx` soil-class field.
+- `Forest_boundaries_EF` (urban forests)
+- `Harvested_areas_EF` (harvested areas in the forest to be removed)
+- `Roads` 
+- `Soil_types` with designated  soil-class field (here `jg2_tx`).
 
-They also expect these raster datasets:
+They also expect raster datasets, which are called:
 
-- `birch`
-- `age`
-- `DGV_leaf_stem_diameter`
-- `HGV_leaf_basal_area`
+- `birch` (Birch volume of urban area)
+- `age` (stand age of trees [ideally birches] in the urban forest)
+- `DGV_leaf_stem_diameter` (stem diameter [ideally birches])
+- `HGV_leaf_basal_area` (basal area [ideally birches])
 - `Soil_moisture`
-- `PeatMap`
+- `PeatMap` (mapped peat soils)
 
 The layers must use the expected schema and compatible spatial reference
 (SWEREF99 TM / EPSG:3006). The study-area name is currently `Karlstad`.
