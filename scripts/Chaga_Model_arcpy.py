@@ -218,7 +218,7 @@ def ChagaModel(Urban_areas="Urban_areas_EF", Ecological_chaga_growth_suitability
     Soil_types_SA_new = arcpy.management.AddField(in_table=Soil_types_SA, field_name="Soil_class", field_type="SHORT", field_alias="1 = mineral soil; 0 = non-mineral soil", field_is_nullable="NULLABLE", field_is_required="REQUIRED")[0]
 
     # Process: Calculate Field (CalculateField) (management)
-    # The input field jg2_tx and labels below are specific to this soil layer.
+    # The input field jg2_tx and labels below are specific to this soil layer. 1 = Mineral soils, 0 = non-mineral soils
     # Update the expression and labels to match another dataset's schema.
     Mineral_soils_indicator = arcpy.management.CalculateField(in_table=Soil_types_SA_new, field="Soil_class", expression="Reclass(!jg2_tx!)", code_block="""# Reclassify values to another value
 # More calculator examples at esriurl.com/CalculatorExamples
@@ -268,7 +268,7 @@ def Reclass(arg):
         arcpy.management.Clip(in_raster=PeatMap.__str__().format(**locals(),**globals())if isinstance(PeatMap, str) else PeatMap, rectangle="410067.579000001 6581149.4538 420337.061200001 6587947.429 PROJCRS[\"SWEREF99_TM\".BASEGEOGCRS[\"GCS_SWEREF99\".DATUM[\"D_SWEREF99\".ELLIPSOID[\"GRS_1980\".6378137.0.298.257222101]].PRIMEM[\"Greenwich\".0.0].CS[ellipsoidal.2].AXIS[\"Latitude (lat)\".north.ORDER[1]].AXIS[\"Longitude (lon)\".east.ORDER[2]].ANGLEUNIT[\"Degree\".0.0174532925199433]].CONVERSION[\"Transverse_Mercator\".METHOD[\"Transverse_Mercator\"].PARAMETER[\"False_Easting\".500000.0].PARAMETER[\"False_Northing\".0.0].PARAMETER[\"Central_Meridian\".15.0].PARAMETER[\"Scale_Factor\".0.9996].PARAMETER[\"Latitude_Of_Origin\".0.0]].CS[Cartesian.2].AXIS[\"Northing (Y)\".north.ORDER[1]].AXIS[\"Easting (X)\".east.ORDER[2]].LENGTHUNIT[\"Meter\".1.0].ID[\"EPSG\".\"3006\"]]", out_raster=PeatMap_SA, in_template_dataset=Final_Forest_study_area, clipping_geometry="ClippingGeometry")
         PeatMap_SA = arcpy.Raster(PeatMap_SA)
 
-    # Process: Reclassify peat classes (Reclassify) (sa)
+    # Process: Reclassify peat classes (Reclassify) (sa) into numerial values
     Reclass_PeatMap = str(GDB / "Reclass_PeatMap")
     Reclassify_peat_classes = Reclass_PeatMap
     with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
@@ -276,7 +276,7 @@ def Reclass(arg):
         Reclass_PeatMap.save(Reclassify_peat_classes)
 
 
-    # Process: Raster Calculator (RasterCalculator) (sa)
+    # Process: Raster Calculator (RasterCalculator) (sa) - peat = 0 and non-peat = 1
     Peat_classifier = str(GDB / "Peat_classifier")
     Raster_Calculator = Peat_classifier
     with arcpy.EnvManager(cellSize="birch", snapRaster="birch"):
